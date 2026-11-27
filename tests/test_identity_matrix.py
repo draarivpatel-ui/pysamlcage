@@ -56,8 +56,8 @@ def cdata_in_nameid(testcase, payload):
 
 def response_issuer_mutation(replacement):
     return valid_response().replace(
-        "<samlp:Issuer>https://idp.example</samlp:Issuer>",
-        "<samlp:Issuer>" + replacement + "</samlp:Issuer>",
+        "<saml:Issuer>https://idp.example</saml:Issuer>",
+        "<saml:Issuer>" + replacement + "</saml:Issuer>",
         1,
     )
 
@@ -204,13 +204,13 @@ def structure_case(testcase, label, xml, code):
 
 
 def remove_response_issuer(xml):
-    return xml.replace("<samlp:Issuer>https://idp.example</samlp:Issuer>", "", 1)
+    return xml.replace("<saml:Issuer>https://idp.example</saml:Issuer>", "", 1)
 
 
 def duplicate_response_issuer(xml):
     return xml.replace(
-        "<samlp:Issuer>https://idp.example</samlp:Issuer>",
-        "<samlp:Issuer>https://idp.example</samlp:Issuer><samlp:Issuer>https://idp.example</samlp:Issuer>",
+        "<saml:Issuer>https://idp.example</saml:Issuer>",
+        "<saml:Issuer>https://idp.example</saml:Issuer><saml:Issuer>https://idp.example</saml:Issuer>",
         1,
     )
 

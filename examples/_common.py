@@ -8,7 +8,7 @@ DESTINATION = "https://sp.example/acs"
 REQUEST_ID = "_request123"
 
 VALID_RESPONSE = """<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" ID="_response123" Version="2.0" IssueInstant="2026-01-01T00:01:00Z" Destination="https://sp.example/acs" InResponseTo="_request123">
-  <samlp:Issuer>https://idp.example</samlp:Issuer>
+  <saml:Issuer>https://idp.example</saml:Issuer>
   <samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>
   <saml:Assertion ID="_assertion123" Version="2.0" IssueInstant="2026-01-01T00:01:00Z">
     <saml:Issuer>https://idp.example</saml:Issuer>

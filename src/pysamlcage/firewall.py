@@ -13,7 +13,7 @@ from ._input import normalize_saml_input, utf8_len
 from ._xml_config import XmlCageOptions
 from ._xml_errors import XmlCageError
 from ._xml_model import XmlCData, XmlComment, XmlElement, XmlProcessingInstruction, XmlText
-from ._xml_parser import _Stats, parse_xml_text
+from ._xml_parser import _Stats, is_ncname, parse_xml_text
 from .errors import ERROR_CODES, SamlCageError
 from .models import SamlAuditResult, SamlFinding, SamlStats
 from .policy import SamlPolicy, resolve_policy
@@ -25,9 +25,90 @@ XMLDSIG_NS = "http://www.w3.org/2000/09/xmldsig#"
 XINCLUDE_NS = "http://www.w3.org/2001/XInclude"
 XML_NAMESPACE = "http://www.w3.org/XML/1998/namespace"
 SUCCESS_STATUS = "urn:oasis:names:tc:SAML:2.0:status:Success"
+BEARER_CONFIRMATION_METHOD = "urn:oasis:names:tc:SAML:2.0:cm:bearer"
 
 SENSITIVE_IDENTITY_ELEMENTS = frozenset(
     ("NameID", "Issuer", "Audience", "AttributeValue", "StatusCode", "AuthnContextClassRef")
+)
+TOKEN_IDENTITY_ELEMENTS = frozenset(("NameID", "Issuer", "Audience", "StatusCode", "AuthnContextClassRef"))
+SAML_ASSERTION_ELEMENT_NAMES = frozenset(
+    (
+        "Assertion",
+        "Issuer",
+        "Subject",
+        "NameID",
+        "BaseID",
+        "EncryptedID",
+        "SubjectConfirmation",
+        "SubjectConfirmationData",
+        "Conditions",
+        "Condition",
+        "AudienceRestriction",
+        "Audience",
+        "OneTimeUse",
+        "ProxyRestriction",
+        "AuthnStatement",
+        "AuthnContext",
+        "AuthnContextClassRef",
+        "AuthnContextDecl",
+        "AuthnContextDeclRef",
+        "AttributeStatement",
+        "Attribute",
+        "AttributeValue",
+        "Advice",
+        "EncryptedAssertion",
+        "EncryptedAttribute",
+    )
+)
+SAML_PROTOCOL_ELEMENT_NAMES = frozenset(
+    (
+        "Response",
+        "Status",
+        "StatusCode",
+        "StatusDetail",
+        "StatusMessage",
+        "Extensions",
+    )
+)
+XMLDSIG_ELEMENT_NAMES = frozenset(
+    (
+        "Signature",
+        "SignedInfo",
+        "CanonicalizationMethod",
+        "SignatureMethod",
+        "Reference",
+        "Transforms",
+        "Transform",
+        "DigestMethod",
+        "DigestValue",
+        "SignatureValue",
+        "KeyInfo",
+        "KeyName",
+        "MgmtData",
+        "KeyValue",
+        "RetrievalMethod",
+        "X509Data",
+        "X509IssuerSerial",
+        "X509IssuerName",
+        "X509SerialNumber",
+        "X509SKI",
+        "X509SubjectName",
+        "X509Certificate",
+        "X509CRL",
+        "PGPData",
+        "PGPKeyID",
+        "PGPKeyPacket",
+        "SPKIData",
+        "SPKISexp",
+        "Object",
+        "Manifest",
+        "SignatureProperties",
+        "SignatureProperty",
+        "DSAKeyValue",
+        "RSAKeyValue",
+        "Modulus",
+        "Exponent",
+    )
 )
 FORBIDDEN_ASSERTION_CONTAINERS = frozenset(("Extensions", "Advice", "Object", "Signature", "Assertion"))
 ID_ATTRIBUTE_NAMES = ("ID", "Id", "id", "xml:id")
@@ -52,7 +133,7 @@ _TIME_RE = re.compile(
     r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$"
 )
 _HTTPS_RE = re.compile(r"^https://[^\s/?#]+(?::[0-9]{1,5})?(?:[/?#].*)?$")
-_WEAK_ALGORITHM_MARKERS = ("md5", "sha1", "dsa-sha1", "hmac-sha1", "rsa-sha1")
+_WEAK_ALGORITHM_MARKERS = ("md5", "sha1", "dsa-sha1", "hmac", "rsa-sha1")
 _KNOWN_EXACT_ALGORITHM_URIS = {
     "rsa-sha256": frozenset(("http://www.w3.org/2001/04/xmldsig-more#rsa-sha256",)),
     "rsa-sha384": frozenset(("http://www.w3.org/2001/04/xmldsig-more#rsa-sha384",)),
@@ -269,7 +350,7 @@ def _known_algorithm_uri_exact(uri: Optional[str], token: str) -> bool:
     exact = _KNOWN_EXACT_ALGORITHM_URIS.get(token)
     if exact is None:
         return True
-    return isinstance(uri, str) and uri.strip() in exact
+    return isinstance(uri, str) and uri in exact
 
 
 def _parse_saml_time(value: str) -> float:
@@ -413,6 +494,38 @@ def _xml_options(policy: SamlPolicy) -> XmlCageOptions:
     )
 
 
+def _namespace_confusion(info: ElementInfo, expected: str, collector: _FindingCollector) -> None:
+    actual = info.node.namespace_uri or ""
+    collector.add(
+        ERROR_CODES["NAMESPACE_CONFUSION"],
+        info.path,
+        {
+            "element": _local_name(info.node),
+            "expected_namespace": expected,
+            "actual_namespace": actual[:160],
+        },
+    )
+
+
+def _validate_saml_namespaces(infos: Sequence[ElementInfo], collector: _FindingCollector) -> None:
+    for info in infos:
+        local = _local_name(info.node)
+        if local in SAML_ASSERTION_ELEMENT_NAMES and info.node.namespace_uri != SAML_ASSERTION_NS:
+            _namespace_confusion(info, SAML_ASSERTION_NS, collector)
+        elif local in SAML_PROTOCOL_ELEMENT_NAMES and info.node.namespace_uri != SAML_PROTOCOL_NS:
+            _namespace_confusion(info, SAML_PROTOCOL_NS, collector)
+
+
+def _validate_dsig_namespaces(signature: ElementInfo, collector: _FindingCollector) -> None:
+    stack = [signature]
+    while stack:
+        info = stack.pop()
+        if _local_name(info.node) in XMLDSIG_ELEMENT_NAMES and info.node.namespace_uri != XMLDSIG_NS:
+            _namespace_confusion(info, XMLDSIG_NS, collector)
+        for child in reversed(info.children):
+            stack.append(child)
+
+
 def _collect_ids(infos: Sequence[ElementInfo], collector: _FindingCollector) -> Dict[str, List[ElementInfo]]:
     exact: Dict[str, List[ElementInfo]] = {}
     folded: Dict[str, List[ElementInfo]] = {}
@@ -424,7 +537,13 @@ def _collect_ids(infos: Sequence[ElementInfo], collector: _FindingCollector) -> 
                 info.path,
                 {"attribute_count": len(values), "same_element": True},
             )
-        for _attribute_name, value in values:
+        for attribute_name, value in values:
+            if not is_ncname(value):
+                collector.add(
+                    ERROR_CODES["XSW_ID_INVALID"],
+                    info.path,
+                    {"attribute": attribute_name, "reason": "not-xml-ncname", "id": _redacted(value)},
+                )
             exact.setdefault(value, []).append(info)
             folded.setdefault(value.lower(), []).append(info)
     for value, entries in exact.items():
@@ -499,7 +618,7 @@ def _validate_references(
     signed_responses: Set[str] = set()
     if not references:
         collector.add(ERROR_CODES["XSW_REFERENCE_MISSING"], signed_info.path, {})
-    if len(references) > 1:
+    if len(references) > 1 and policy.require_single_reference:
         collector.add(ERROR_CODES["XSW_MULTIPLE_REFERENCES"], signed_info.path, {"reference_count": len(references)})
     for reference in references:
         uri = _attribute(reference.node, "URI")
@@ -551,12 +670,20 @@ def _validate_references(
             ):
                 collector.add(ERROR_CODES["DIGEST_ALGORITHM_DENIED"], digest.path, detail)
 
+        digest_values = _direct_children(reference, "DigestValue")
+        if len(digest_values) != 1:
+            collector.add(ERROR_CODES["XSW_SIGNEDINFO_INVALID"], reference.path, {"digest_value_count": len(digest_values)})
+        elif not _text_content(digest_values[0]).strip():
+            collector.add(ERROR_CODES["XSW_SIGNEDINFO_INVALID"], digest_values[0].path, {"digest_value_empty": True})
+
         transforms = []
+        transform_tokens = []
         for transforms_parent in _direct_children(reference, "Transforms"):
             transforms.extend(_direct_children(transforms_parent, "Transform"))
         for transform in transforms:
             algorithm = _attribute(transform.node, "Algorithm")
             token = _algorithm_token(algorithm)
+            transform_tokens.append(token)
             lowered = (algorithm or "").lower()
             if "xslt" in lowered or "xpath" in lowered or "xmldsig-filter2" in lowered or "xpath-filter" in lowered:
                 collector.add(ERROR_CODES["XSW_DANGEROUS_TRANSFORM"], transform.path, {"algorithm": token or lowered[:64]})
@@ -564,6 +691,8 @@ def _validate_references(
                 token not in policy.allowed_transforms or not _known_algorithm_uri_exact(algorithm, token)
             ):
                 collector.add(ERROR_CODES["XSW_TRANSFORM_DENIED"], transform.path, {"algorithm": token or "missing"})
+        if policy.require_enveloped_reference and "enveloped-signature" not in transform_tokens:
+            collector.add(ERROR_CODES["XSW_ENVELOPED_TRANSFORM_MISSING"], reference.path, {})
     return signed_assertions, signed_responses, len(references)
 
 
@@ -576,16 +705,21 @@ def _validate_signatures(
     signatures = [info for info in infos if _local_name(info.node) == "Signature"]
     if policy.require_signature and not signatures:
         collector.add(ERROR_CODES["SIGNATURE_MISSING"], "", {})
-    if len(signatures) > 1:
+    if len(signatures) > 1 and not policy.allow_multiple_signatures:
         collector.add(ERROR_CODES["XSW_MULTIPLE_SIGNATURES"], signatures[1].path, {"signature_count": len(signatures)})
-        if not policy.allow_multiple_signatures:
-            collector.add(ERROR_CODES["SIGNATURE_AMBIGUITY"], signatures[1].path, {"signature_count": len(signatures)})
+        collector.add(ERROR_CODES["SIGNATURE_AMBIGUITY"], signatures[1].path, {"signature_count": len(signatures)})
     signed_assertions: Set[str] = set()
     signed_responses: Set[str] = set()
     reference_count = 0
     for signature in signatures:
         if signature.node.namespace_uri != XMLDSIG_NS:
             collector.add(ERROR_CODES["SIGNATURE_AMBIGUITY"], signature.path, {"namespace": "unexpected"})
+        _validate_dsig_namespaces(signature, collector)
+        signature_values = _direct_children(signature, "SignatureValue")
+        if len(signature_values) != 1:
+            collector.add(ERROR_CODES["XSW_SIGNEDINFO_INVALID"], signature.path, {"signature_value_count": len(signature_values)})
+        elif not _text_content(signature_values[0]).strip():
+            collector.add(ERROR_CODES["XSW_SIGNEDINFO_INVALID"], signature_values[0].path, {"signature_value_empty": True})
         signed_infos = _direct_children(signature, "SignedInfo")
         if len(signed_infos) != 1:
             collector.add(ERROR_CODES["XSW_SIGNEDINFO_INVALID"], signature.path, {"signed_info_count": len(signed_infos)})
@@ -611,6 +745,17 @@ def _validate_nested_responses(
             collector.add(ERROR_CODES["XSW_NESTED_RESPONSE"], info.path, {"parent": _local_name(info.parent.node) if info.parent is not None else "none"})
 
 
+def _validate_instant_attribute(element: ElementInfo, attribute_name: str, collector: _FindingCollector) -> None:
+    value = _attribute(element.node, attribute_name)
+    if value is None:
+        collector.add(ERROR_CODES["TIME_INVALID"], element.path, {"attribute": attribute_name, "missing": True})
+        return
+    try:
+        _parse_saml_time(value)
+    except (ValueError, OverflowError):
+        collector.add(ERROR_CODES["TIME_INVALID"], element.path, {"attribute": attribute_name})
+
+
 def _validate_assertion_topology(
     assertions: Sequence[ElementInfo],
     signed_assertions: Set[str],
@@ -626,6 +771,9 @@ def _validate_assertion_topology(
     for assertion in assertions:
         if assertion.node.namespace_uri != SAML_ASSERTION_NS:
             collector.add(ERROR_CODES["XSW_FORBIDDEN_ASSERTION_LOCATION"], assertion.path, {"namespace": "unexpected"})
+        if _attribute(assertion.node, "Version") != "2.0":
+            collector.add(ERROR_CODES["VERSION_INVALID"], assertion.path, {"element": "Assertion"})
+        _validate_instant_attribute(assertion, "IssueInstant", collector)
         parent_local = _local_name(assertion.parent.node) if assertion.parent is not None else ""
         if parent_local != "Response":
             collector.add(ERROR_CODES["XSW_FORBIDDEN_ASSERTION_LOCATION"], assertion.path, {"parent": parent_local or "none"})
@@ -657,6 +805,7 @@ def _validate_root_and_status(root: ElementInfo, policy: SamlPolicy, collector: 
         collector.add(ERROR_CODES["VERSION_INVALID"], root.path, {})
     if policy.require_response_id and not _first_id(root.node):
         collector.add(ERROR_CODES["RESPONSE_ID_MISSING"], root.path, {})
+    _validate_instant_attribute(root, "IssueInstant", collector)
     statuses = _direct_children(root, "Status")
     if len(statuses) != 1:
         collector.add(ERROR_CODES["STATUS_INVALID"], root.path, {"status_count": len(statuses)})
@@ -664,6 +813,22 @@ def _validate_root_and_status(root: ElementInfo, policy: SamlPolicy, collector: 
     codes = _direct_children(statuses[0], "StatusCode")
     if len(codes) != 1 or _attribute(codes[0].node, "Value") != SUCCESS_STATUS:
         collector.add(ERROR_CODES["STATUS_INVALID"], statuses[0].path, {"success_required": True})
+        return
+    pending = list(codes)
+    nested_invalid = False
+    nested_count = 0
+    while pending:
+        status_code = pending.pop()
+        nested = _direct_children(status_code, "StatusCode")
+        if len(nested) > 1:
+            nested_invalid = True
+        for child in nested:
+            nested_count += 1
+            if _attribute(child.node, "Value") != SUCCESS_STATUS:
+                nested_invalid = True
+        pending.extend(nested)
+    if nested_invalid:
+        collector.add(ERROR_CODES["STATUS_INVALID"], codes[0].path, {"nested_success_required": True, "nested_count": nested_count})
 
 
 def _validate_identity_nodes(infos: Sequence[ElementInfo], collector: _FindingCollector) -> None:
@@ -675,17 +840,16 @@ def _validate_identity_nodes(infos: Sequence[ElementInfo], collector: _FindingCo
             collector.add(ERROR_CODES["COMMENT_IDENTITY_INJECTION"], info.path, {"element": local})
         if _contains_node_type(info, XmlCData):
             collector.add(ERROR_CODES["CDATA_IDENTITY_INJECTION"], info.path, {"element": local})
-        if local in ("NameID", "Issuer"):
-            value = _text_content(info)
-            if any(character.isspace() for character in value):
-                collector.add(ERROR_CODES["IDENTITY_WHITESPACE_CONFUSION"], info.path, {"element": local, "value": _redacted(value)})
-            confusing = False
-            for character in value:
-                if ord(character) in _BIDI_CODEPOINTS or unicodedata.category(character) in _CONTROL_CATEGORIES or ord(character) in (0x2028, 0x2029):
-                    confusing = True
-                    break
-            if confusing:
-                collector.add(ERROR_CODES["IDENTITY_UNICODE_CONFUSION"], info.path, {"element": local, "value": _redacted(value)})
+        value = _text_content(info)
+        if local in TOKEN_IDENTITY_ELEMENTS and any(character.isspace() for character in value):
+            collector.add(ERROR_CODES["IDENTITY_WHITESPACE_CONFUSION"], info.path, {"element": local, "value": _redacted(value)})
+        confusing = False
+        for character in value:
+            if ord(character) in _BIDI_CODEPOINTS or unicodedata.category(character) in _CONTROL_CATEGORIES or ord(character) in (0x2028, 0x2029):
+                confusing = True
+                break
+        if confusing:
+            collector.add(ERROR_CODES["IDENTITY_UNICODE_CONFUSION"], info.path, {"element": local, "value": _redacted(value)})
 
 
 def _validate_issuers(
@@ -812,6 +976,8 @@ def _validate_destination_and_subject(
         if expected_destination is not None and destination != expected_destination:
             collector.add(ERROR_CODES["DESTINATION_MISMATCH"], root.path, {})
     response_in_response_to = _attribute(root.node, "InResponseTo")
+    if response_in_response_to is not None and not is_ncname(response_in_response_to):
+        collector.add(ERROR_CODES["IN_RESPONSE_TO_INVALID"], root.path, {"location": "Response", "reason": "not-xml-ncname"})
     if expected_in_response_to is not None:
         if response_in_response_to is None:
             collector.add(ERROR_CODES["IN_RESPONSE_TO_MISSING"], root.path, {"location": "Response"})
@@ -831,9 +997,18 @@ def _validate_destination_and_subject(
         subject = subjects[0]
         if not _direct_children(subject, "NameID") and policy.require_subject:
             collector.add(ERROR_CODES["NAMEID_MISSING"], subject.path, {})
+        confirmations = _direct_children(subject, "SubjectConfirmation")
         confirmation_data = []
-        for confirmation in _direct_children(subject, "SubjectConfirmation"):
-            confirmation_data.extend(_direct_children(confirmation, "SubjectConfirmationData"))
+        if len(confirmations) != 1:
+            if confirmations:
+                collector.add(ERROR_CODES["SUBJECT_CONFIRMATION_INCOMPLETE"], subject.path, {"confirmation_count": len(confirmations)})
+        for confirmation in confirmations[:1]:
+            if _attribute(confirmation.node, "Method") != BEARER_CONFIRMATION_METHOD:
+                collector.add(ERROR_CODES["SUBJECT_CONFIRMATION_INCOMPLETE"], confirmation.path, {"method": "bearer-required"})
+            data_elements = _direct_children(confirmation, "SubjectConfirmationData")
+            if len(data_elements) != 1:
+                collector.add(ERROR_CODES["SUBJECT_CONFIRMATION_INCOMPLETE"], confirmation.path, {"confirmation_data_count": len(data_elements)})
+            confirmation_data.extend(data_elements[:1])
         if not confirmation_data:
             if policy.require_subject_confirmation:
                 collector.add(ERROR_CODES["SUBJECT_CONFIRMATION_MISSING"], subject.path, {})
@@ -852,6 +1027,8 @@ def _validate_destination_and_subject(
             if not_after is not None and now_epoch - policy.clock_skew_seconds >= not_after:
                 collector.add(ERROR_CODES["ASSERTION_EXPIRED"], data.path, {"location": "SubjectConfirmationData"})
             in_response_to = _attribute(data.node, "InResponseTo")
+            if in_response_to is not None and not is_ncname(in_response_to):
+                collector.add(ERROR_CODES["IN_RESPONSE_TO_INVALID"], data.path, {"location": "SubjectConfirmationData", "reason": "not-xml-ncname"})
             if expected_in_response_to is not None:
                 if in_response_to is None:
                     collector.add(ERROR_CODES["IN_RESPONSE_TO_MISSING"], data.path, {"location": "SubjectConfirmationData"})
@@ -869,6 +1046,13 @@ def _validate_nameid_counts(assertions: Sequence[ElementInfo], collector: _Findi
             all_nameids.extend(_direct_children(subject, "NameID"))
     if len(all_nameids) > 1:
         collector.add(ERROR_CODES["MULTIPLE_NAMEID"], all_nameids[1].path, {"count": len(all_nameids)})
+
+
+def _validate_encrypted_xml(infos: Sequence[ElementInfo], collector: _FindingCollector) -> None:
+    for info in infos:
+        local = _local_name(info.node)
+        if local in ("EncryptedAssertion", "EncryptedID", "EncryptedAttribute"):
+            collector.add(ERROR_CODES["ENCRYPTED_XML_UNSUPPORTED"], info.path, {"element": local})
 
 
 def _validate_xinclude_namespace(infos: Sequence[ElementInfo], collector: _FindingCollector) -> None:
@@ -1045,6 +1229,8 @@ def audit_saml_response(
     assertions = [info for info in infos if _local_name(info.node) == "Assertion"]
     signatures = [info for info in infos if _local_name(info.node) == "Signature"]
 
+    _validate_saml_namespaces(infos, collector)
+    _validate_encrypted_xml(infos, collector)
     _validate_xinclude_namespace(infos, collector)
     _validate_generic_comment_cdata(infos, resolved, collector)
     _validate_root_and_status(root, resolved, collector)

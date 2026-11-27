@@ -198,9 +198,9 @@ def response_xml(
     return (
         '<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" ID="%s" Version="2.0" IssueInstant="2026-01-01T00:01:00Z"%s%s%s>'
         % (esc(response_id), destination_attr, in_response_attr, extra_attributes)
-        + "<samlp:Issuer>"
+        + "<saml:Issuer>"
         + esc(issuer)
-        + "</samlp:Issuer>"
+        + "</saml:Issuer>"
         + '<samlp:Status><samlp:StatusCode Value="'
         + esc(status_value)
         + '"/></samlp:Status>'
@@ -239,9 +239,9 @@ def inject_before_first_signature(xml, payload):
 def nested_response_clone(assertion_xml_value):
     return (
         '<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_cloneResponse" Version="2.0" IssueInstant="2026-01-01T00:01:00Z">'
-        "<samlp:Issuer>"
+        "<saml:Issuer>"
         + esc(ISSUER)
-        + "</samlp:Issuer>"
+        + "</saml:Issuer>"
         + '<samlp:Status><samlp:StatusCode Value="'
         + esc(SUCCESS_STATUS)
         + '"/></samlp:Status>'

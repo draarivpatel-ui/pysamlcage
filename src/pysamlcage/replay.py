@@ -68,8 +68,6 @@ class ReplayGuard:
         for key, expiry in self._entries.items():
             if expiry <= now:
                 expired.append(key)
-            else:
-                break
         for key in expired:
             self._entries.pop(key, None)
 

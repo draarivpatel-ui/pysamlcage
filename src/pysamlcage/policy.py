@@ -268,9 +268,13 @@ class SamlPolicy(_PolicyBase):
         return _PolicyBase.__new__(cls, *[values[field] for field in _POLICY_FIELDS])
 
     def with_overrides(self, **overrides: Any) -> "SamlPolicy":
-        unknown = sorted(set(overrides) - set(_POLICY_FIELDS))
+        unknown = []
+        for key in overrides:
+            if not isinstance(key, str) or key not in _POLICY_FIELDS:
+                unknown.append(key)
         if unknown:
-            _fail("unknown policy option: " + unknown[0], unknown[0])
+            label = unknown[0] if isinstance(unknown[0], str) else "overrides"
+            _fail("unknown policy option: " + str(unknown[0]), label)
         values = self._asdict()
         values.update(overrides)
         return SamlPolicy(**values)
@@ -361,6 +365,8 @@ def resolve_policy(value: object = None) -> SamlPolicy:
         return get_policy(value)
     if isinstance(value, Mapping):
         base = value.get("name", "strict")
+        if not isinstance(base, str):
+            raise SamlPolicyError("policy mapping name must be a string", field="name")
         if base not in PYSAMLCAGE_POLICIES:
             base = "strict"
         patch = dict((key, item) for key, item in value.items() if key != "name")

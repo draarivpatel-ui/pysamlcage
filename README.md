@@ -8,8 +8,9 @@ The library is a structural and policy firewall. It does not replace a trusted X
 
 `pysamlcage` is designed to reject or report:
 
-- XML Signature Wrapping topologies XSW 1 through XSW 8, including cloned assertions, duplicate identifiers, decoy references, non-enclosing references, multiple signatures, multiple references, and assertions hidden in `Extensions`, `Advice`, `Object`, or `Signature` elements.
-- Weak or deprecated XMLDSig algorithms such as MD5, SHA-1, RSA-SHA1, HMAC-SHA1, XSLT transforms, and arbitrary XPath transforms.
+- XML Signature Wrapping topologies XSW 1 through XSW 8, including cloned assertions, duplicate or schema-invalid identifiers, decoy references, missing enveloped-signature transforms, non-enclosing references, multiple signatures, multiple references, and assertions hidden in `Extensions`, `Advice`, `Object`, or `Signature` elements.
+- Namespace smuggling through prefix redefinition, mismatched SAML assertion or protocol namespaces, and incorrect XMLDSig namespaces. Encrypted assertions, encrypted identifiers, and encrypted attributes fail closed because this package does not inspect encrypted plaintext.
+- Weak or deprecated XMLDSig algorithms such as MD5, SHA-1, RSA-SHA1, HMAC algorithms, XSLT transforms, and arbitrary XPath transforms.
 - External XMLDSig `RetrievalMethod` resolution that can become server-side request forgery.
 - XML external entity and DTD attacks covered by CWE-611 and CWE-776, including custom entities, parameter entities, external identifiers, XInclude, stylesheet processing instructions, deep nesting, oversized documents, and compressed deflate bombs.
 - Comment-truncation NameID injection associated with CVE-2017-11427, CDATA identity splitting, multiple identity elements, issuer mismatch, invisible Unicode formatting, bidirectional override characters, and whitespace confusion.
