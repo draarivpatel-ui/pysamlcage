@@ -187,6 +187,15 @@ class RedTeamRegressionTests(unittest.TestCase):
                 xml = valid_response(extra_response='<saml:' + encrypted + ' xmlns:xenc="http://www.w3.org/2001/04/xmlenc#"><xenc:EncryptedData/></saml:' + encrypted + '>')
                 expect_code(self, xml, "PYSAMLCAGE_ENCRYPTED_XML_UNSUPPORTED")
 
+    def test_multiple_signature_policy_flag_controls_ambiguity(self):
+        xml = valid_response(response_signed=True)
+        assertion_signature = signature_xml("#" + ASSERTION_ID)
+        xml = xml.replace("<saml:Subject>", assertion_signature + "<saml:Subject>", 1)
+        expect_code(self, xml, "PYSAMLCAGE_SIGNATURE_AMBIGUITY")
+        relaxed = create_saml_policy("strict", {"allow_multiple_signatures": True})
+        result = audit(xml, policy=relaxed)
+        self.assertTrue(result.safe, result.to_dict())
+
     def test_single_reference_requirement_can_be_relaxed_explicitly(self):
         duplicate_reference = (
             '<ds:Reference URI="#' + ASSERTION_ID + '"><ds:Transforms>'
